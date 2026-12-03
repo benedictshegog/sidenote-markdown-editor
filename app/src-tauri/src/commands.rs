@@ -239,16 +239,19 @@ fn badge_total(counts: &[(DocEntry, usize)], open: &std::collections::HashSet<St
 /// Recount and put the total on the Dock icon. `None` clears it — Tauri maps
 /// 0 and None to the same thing, but being explicit keeps the intent legible.
 pub fn refresh_badge(app: &AppHandle, state: &AppState) {
-    let counts = match state.store.unread_counts() {
+    // Every window's tabs, so a document open behind another still counts.
+    let open: std::collections::HashSet<String> =
+        state.windows.lock().unwrap().values().flatten().cloned().collect();
+    // Read only the open documents' threads. This runs on the main thread
+    // when a tab opens or closes, and reading every registered document made
+    // closing a tab take a second or more once the history grew.
+    let counts = match state.store.unread_counts_where(|d| open.contains(&d.path)) {
         Ok(v) => v,
         Err(e) => {
             log::warn!("badge: cannot count unread threads: {e}");
             return;
         }
     };
-    // Every window's tabs, so a document open behind another still counts.
-    let open: std::collections::HashSet<String> =
-        state.windows.lock().unwrap().values().flatten().cloned().collect();
     let total = badge_total(&counts, &open);
     let count = (total > 0).then_some(total as i64);
     // The badge belongs to the app, but Tauri hangs it off a window; any one
