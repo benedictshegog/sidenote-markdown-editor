@@ -91,12 +91,10 @@ fn reconcile(state: &Arc<AppState>) -> Result<(), String> {
 
 /// How long to gather `threads.json` changes before recounting the badge.
 ///
-/// A recount reads every registered document — `unread_counts` walks the whole
-/// index, and the open-tab filter is applied after — so its cost grows with
-/// everything the user has ever opened. The events arrive in bursts: one turn
-/// writes `threads.json` for each ack, reply and re-anchor, and the app writes
-/// it after an autosave too. Undebounced, that was a full re-scan of the whole
-/// history several times a second while someone typed.
+/// A recount reads the index and each open document's threads. The events
+/// arrive in bursts: one turn writes `threads.json` for each ack, reply and
+/// re-anchor, and the app writes it after an autosave too. Undebounced, that
+/// was a recount several times a second while someone typed.
 const BADGE_DEBOUNCE: Duration = Duration::from_millis(300);
 
 /// Watch every document's review data so the Dock badge recounts when a reply

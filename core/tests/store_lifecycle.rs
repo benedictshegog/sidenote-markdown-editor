@@ -558,6 +558,16 @@ fn a_note_from_claude_is_unread() {
     assert_eq!(store.unread_counts().unwrap()[0].1, 1);
 }
 
+/// The badge reads only the documents it counts.
+#[test]
+fn unread_counts_where_skips_documents_it_does_not_keep() {
+    let (_t, store, doc) = setup();
+    let (d, _) = store.register(&doc, Some("sid-a")).unwrap();
+    store.note(&doc, "sid-a", "one item", "Renamed while tidying.").unwrap();
+    assert_eq!(store.unread_counts_where(|e| e.id == d.id).unwrap()[0].1, 1);
+    assert!(store.unread_counts_where(|_| false).unwrap().is_empty());
+}
+
 /// The app's autosave and a snapshot restore both go through `write_document`,
 /// which respects the lock a session holds. Before this, `restore_snapshot`
 /// wrote the file with no check at all, so restoring a version while Claude

@@ -1,5 +1,9 @@
 # Release notes
 
+## Unreleased
+
+- Closing or opening a tab is quick again. Each one used to read the comments of every document you ever opened, which took a second or more on a Mac with a virus scanner.
+
 ## 0.1.48 (2026-11-26)
 
 - The Claude Code skill now gives the right place for the `sidenote` command after a Homebrew install. It is shorter, and it tells Claude how to edit text inside a table.

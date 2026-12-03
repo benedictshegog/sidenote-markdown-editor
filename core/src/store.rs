@@ -536,8 +536,19 @@ impl Store {
     /// you. Documents whose review data cannot be read are skipped rather
     /// than failing the whole count.
     pub fn unread_counts(&self) -> Result<Vec<(DocEntry, usize)>> {
+        self.unread_counts_where(|_| true)
+    }
+
+    /// `unread_counts` for the documents `keep` accepts. Only those have their
+    /// threads read, so a caller that wants a few documents does not pay for
+    /// the whole history: each `threads.json` is a file open, and on a machine
+    /// with an on-access virus scanner hundreds of them take most of a second.
+    pub fn unread_counts_where(
+        &self,
+        keep: impl Fn(&DocEntry) -> bool,
+    ) -> Result<Vec<(DocEntry, usize)>> {
         let mut out = Vec::new();
-        for doc in self.list()? {
+        for doc in self.list()?.into_iter().filter(|d| keep(d)) {
             let Ok(tf) = self.read_threads(&doc.id) else {
                 continue;
             };
