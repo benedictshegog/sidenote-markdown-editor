@@ -1,6 +1,6 @@
 # Release notes
 
-## Unreleased
+## 0.1.49 (2026-12-03)
 
 - Closing or opening a tab is quick again. Each one used to read the comments of every document you ever opened, which took a second or more on a Mac with a virus scanner.
 
