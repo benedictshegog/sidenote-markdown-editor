@@ -21,7 +21,7 @@ VERSION="${1:-}"
 ASSUME_YES=""
 
 SITE_REPO="${SIDENOTE_SITE_REPO:-$HOME/Projects/Current/2023-04 Personal Site}"
-TAP_REPO="${SIDENOTE_TAP_REPO:-$HOME/Projects/Current/2026-08 Sidenote Tap}"
+TAP_REPO="${SIDENOTE_TAP_REPO:-$HOME/Projects/Current/2026-08 Sidenote/tap}"
 DOWNLOAD_BASE="https://benedictshegog.xyz/downloads"
 CASK="Casks/sidenote.rb"
 
