@@ -15,6 +15,8 @@ use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::http::StatusCode;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::state::{AppState, Client};
@@ -139,6 +141,24 @@ async fn handle(app: AppHandle, stream: tokio::net::TcpStream) -> anyhow_lite::R
     // Writer: forward routed frames to the socket.
     let writer = tauri::async_runtime::spawn(async move {
         while let Some(frame) = rx.recv().await {
+            if frame == GOODBYE {
+                // The app is quitting. Say so, then close properly: a socket
+                // that just vanishes reads as a fault (close code 1006) to
+                // the session on the other end, and quitting is not one.
+                let bye = serde_json::json!({
+                    "event": "bye",
+                    "reason": "Sidenote was quit. This is normal: do nothing. Comments made later are answered when it is next open.",
+                })
+                .to_string();
+                let _ = sink.send(Message::Text(bye.into())).await;
+                let _ = sink
+                    .send(Message::Close(Some(CloseFrame {
+                        code: CloseCode::Normal,
+                        reason: "Sidenote quit".into(),
+                    })))
+                    .await;
+                break;
+            }
             if sink.send(Message::Text(frame.into())).await.is_err() {
                 break;
             }
@@ -305,6 +325,22 @@ fn replay_pending(state: &AppState, session: &str, tx: &mpsc::UnboundedSender<St
         }
     }
     n
+}
+
+/// Not a frame: tells a socket's writer to say goodbye and close.
+const GOODBYE: &str = "\u{0}goodbye";
+
+/// Tell every connected session that the app is quitting, and close each
+/// socket cleanly. Called as the app exits; the short wait lets the writers
+/// put the frames on the wire before the process goes.
+pub fn say_goodbye(state: &AppState) {
+    let n = {
+        let hub = state.hub.lock().unwrap();
+        hub.clients.values().filter(|c| c.tx.send(GOODBYE.to_string()).is_ok()).count()
+    };
+    if n > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
 }
 
 /// Send one document's waiting comments to its owner, if the owner is

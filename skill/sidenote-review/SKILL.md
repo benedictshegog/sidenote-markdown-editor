@@ -2,7 +2,7 @@
 name: sidenote-review
 description: Put a markdown document up for review in the Sidenote Mac app and handle the comments that come back. Use when the user asks to "open this in Sidenote", "send this for review", "let me comment on this", "connect to <file> in Sidenote" (the prompt the app copies for a new session), when a Sidenote comment event arrives on the monitor (a JSON frame with "event": "comment" | "reply" | "resolve"), or when the user asks to re-arm or check the Sidenote listener. Claude Code only; the `sidenote` CLI does every deterministic step.
 ---
-<!-- sidenote-skill-version: 14 -->
+<!-- sidenote-skill-version: 15 -->
 
 # Sidenote review
 
@@ -95,10 +95,13 @@ Monitor({
 
 Read `CLAUDE_CODE_SESSION_ID` from the environment (`echo $CLAUDE_CODE_SESSION_ID`) before arming; `sidenote` reads the same variable.
 
-- Nothing is lost while the socket is down. Comments stay in the thread and the app replays them on the next connect, so re-arming is the whole recovery.
-- Socket close arrives as an event. Re-arm with backoff: 1 s, 5 s, 30 s. After three failures fall back to polling: a Monitor that runs `sidenote waiting "<doc>"` every few seconds and fires when the output changes. Poll `sidenote waiting`, not `threads.json`: the file is scoped to no one document and a turn rewrites it, so an mtime poll wakes on other documents and on this session's own writes.
+- **The listener ending is normal, not a fault.** The user quits Sidenote, the Mac sleeps, the monitor reaches its time limit. Nothing is lost: comments stay in the thread, and the app either replays them on the next connect or answers them itself in the background. Do not investigate, do not look at logs or processes, and do not ask the user why the app closed.
+- A `{"event": "bye"}` frame, or a close with code 1000, means the user quit Sidenote. Do nothing and say nothing about it. Do not re-arm. Arm again the next time you put a document up, handle a Sidenote request, or the user asks.
+- Any other close (code 1006, a monitor that expired): re-arm once, without comment. If the connection is refused, the app is closed; treat that as a quit. Do not retry in a loop and do not fall back to polling.
+- If you are in the middle of a turn when the socket closes, finish the turn as usual. `apply` exits 7 when the app is gone; the table above says what to do.
+- When you next write to the user for another reason, one short clause is enough if it matters ("Sidenote is closed, so I will pick up comments when it is open again"). It never needs a message of its own.
 - Two monitors on one session deliver duplicates. Harmless: `turn begin` returns only threads awaiting a reply, so the second pass is a no-op.
-- If the app is not running, the connection is refused. Say so once and do not loop; arm again when the user opens the app or asks.
+- If the app is not running when you first arm, the connection is refused. Say so once, in passing, and arm again when the user opens the app or asks.
 
 ## Suggesting mode
 

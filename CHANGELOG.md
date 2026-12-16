@@ -1,5 +1,9 @@
 # Release notes
 
+## Unreleased
+
+- Quitting Sidenote is now quiet. Claude Code is told that the app was closed on purpose, so it no longer treats it as a fault or tries to reconnect.
+
 ## 0.1.50 (2026-12-16)
 
 - Comments now get an answer when no Claude Code session is open. Sidenote starts Claude Code in the background, and the reply and the edit arrive in the app as before.
