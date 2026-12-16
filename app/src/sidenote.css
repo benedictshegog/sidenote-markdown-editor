@@ -1910,6 +1910,28 @@ button {
   font-weight: 500;
   color: var(--accent);
 }
+/* A comment nobody is answering: why, and the one thing to do about it.
+   Shown in a collapsed card too, for the reason the typing row is. */
+.ccard-run {
+  margin-top: 8px;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.ccard-run span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ccard-run.is-failed span {
+  color: var(--warn, var(--fg-2));
+}
+.ccard-run .btn-link {
+  flex: none;
+  font-weight: 500;
+}
 .ccard-quote {
   margin-top: 8px;
   padding-left: 8px;
@@ -3227,6 +3249,25 @@ html.sidenote-col-resizing * {
   overflow: hidden;
   text-overflow: ellipsis;
   direction: rtl;
+}
+.pref-row .segmented {
+  justify-self: end;
+}
+.pref-input {
+  justify-self: stretch;
+  min-width: 0;
+  font: inherit;
+  font-size: 12px;
+  color: var(--fg);
+  background: transparent;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 6px;
+  padding: 3px 8px;
+  text-align: right;
+}
+.pref-input:focus {
+  outline: none;
+  border-color: var(--accent);
 }
 .ok {
   color: var(--ok);

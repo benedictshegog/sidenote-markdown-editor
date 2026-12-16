@@ -46,6 +46,24 @@ interface Props {
   onDecide: (id: string, accept: boolean) => void
   /** The user replied on a suggestion that has no thread yet. */
   onReplySuggestion: (id: string, body: string) => void
+  /** Why the last background run for this document failed, if it did. */
+  runError: string | null
+  /** A waiting comment can be sent for a background answer: background
+   *  answers are on, no session holds the document, and no run is going. */
+  canAnswer: boolean
+  onAnswer: () => void
+}
+
+/** A comment left waiting this long with nothing in hand is one nobody is
+ *  answering. Shorter, and the offer to answer it would flash on every new
+ *  comment in the moment before the app takes it. */
+const WAITING_MS = 5000
+/** Matches `PRESENCE_STALE_MS` in DocumentView and `STALE_BUSY_SECS` in the
+ *  core model. */
+const IN_HAND_STALE_MS = 5 * 60 * 1000
+
+function olderThan(iso: string, ms: number): boolean {
+  return Date.now() - Date.parse(iso) > ms
 }
 
 const GAP = 10
@@ -366,6 +384,9 @@ function Card({
   canRelocate,
   suggestions,
   onDecide,
+  runError,
+  canAnswer,
+  onAnswer,
 }: {
   thread: Thread
   top: number
@@ -382,8 +403,20 @@ function Card({
   /** The edits Claude is proposing on this thread, if any. */
   suggestions: Suggestion[]
   onDecide: (id: string, accept: boolean) => void
+  runError: string | null
+  canAnswer: boolean
+  onAnswer: () => void
 }) {
   const resolved = thread.status === 'resolved'
+  const last = thread.messages[thread.messages.length - 1]
+  // In hand, and recently enough to believe: a mark this old was left by a
+  // session or a run that died mid-turn, and dots that never stop promise a
+  // reply nobody is writing. The document's own presence marks use the same
+  // limit.
+  const inHand = !!thread.working && !olderThan(thread.working_since ?? '', IN_HAND_STALE_MS)
+  // The user spoke last and nothing has the thread in hand.
+  const waiting = !resolved && !inHand && last?.author === 'user'
+  const stale = waiting && olderThan(last.at, WAITING_MS)
   const decisions = thread.decisions ?? []
   // A decided card says how, where a resolved one says "Resolved".
   const outcome = resolved && decisions.length > 0 ? decisions[decisions.length - 1].outcome : null
@@ -470,7 +503,7 @@ function Card({
           <div className={`cmsg-body ${active ? '' : 'is-clamped'}`}>{first.body}</div>
         </div>
       )}
-      {!active && rest.length > 0 && !thread.working && (
+      {!active && rest.length > 0 && !inHand && (
         <div className="ccard-more">{rest.length === 1 ? '1 reply' : `${rest.length} replies`}</div>
       )}
       {replies.map((m, i) => (
@@ -485,7 +518,7 @@ function Card({
           <div className="cmsg-body">{m.body}</div>
         </div>
       ))}
-      {thread.working && !resolved && (
+      {inHand && !resolved && (
         <div className="cmsg cmsg-reply cmsg-typing">
           <div className="cmsg-head">
             <Avatar author="claude" small />
@@ -500,6 +533,36 @@ function Card({
               <i />
             </span>
           </div>
+        </div>
+      )}
+      {waiting && runError && (
+        <div className="ccard-run is-failed" role="status">
+          <span>{runError}</span>
+          <button
+            type="button"
+            className="btn-link"
+            onClick={(e) => {
+              e.stopPropagation()
+              onAnswer()
+            }}
+          >
+            Retry
+          </button>
+        </div>
+      )}
+      {stale && !runError && canAnswer && (
+        <div className="ccard-run">
+          <span>Not answered yet.</span>
+          <button
+            type="button"
+            className="btn-link"
+            onClick={(e) => {
+              e.stopPropagation()
+              onAnswer()
+            }}
+          >
+            Answer
+          </button>
         </div>
       )}
       {active && !resolved && (
@@ -760,6 +823,9 @@ export function CommentMargin(props: Props) {
             canRelocate={props.canRelocate}
             suggestions={byThread.get(t.id) ?? []}
             onDecide={props.onDecide}
+            runError={props.runError}
+            canAnswer={props.canAnswer}
+            onAnswer={props.onAnswer}
           />
         ))}
         {loose.map((sg) => (

@@ -138,6 +138,24 @@ export interface ListenerStatus {
   connected: boolean
   sessions: string[]
   port_error?: string | null
+  /** With no session connected, the app answers in the background. */
+  background: boolean
+}
+
+/** What the background runner is doing for one document. */
+export interface RunStatus {
+  doc: string
+  state: 'idle' | 'running' | 'failed'
+  error?: string | null
+  enabled: boolean
+}
+
+/** Settings for background answers. Mirrors `runner::Config`. */
+export interface RunnerConfig {
+  enabled: boolean
+  model?: string | null
+  effort?: string | null
+  claude_path?: string | null
 }
 
 export interface Anchored {

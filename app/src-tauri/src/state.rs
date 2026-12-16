@@ -59,6 +59,10 @@ pub struct AppState {
     /// Windows a Quit is still waiting on; `None` when no quit is in progress.
     /// See `commands::request_quit`.
     pub quit_pending: Mutex<Option<HashSet<String>>>,
+    /// Background runs: the settings, and which documents have one in flight.
+    pub runner: Mutex<crate::runner::RunnerState>,
+    /// Bounds how many background runs go at once.
+    pub run_slots: tokio::sync::Semaphore,
 }
 
 impl AppState {
@@ -75,6 +79,8 @@ impl AppState {
             pending_opens: Mutex::new(Vec::new()),
             ui_ready: Mutex::new(false),
             quit_pending: Mutex::new(None),
+            runner: Mutex::new(crate::runner::RunnerState::default()),
+            run_slots: tokio::sync::Semaphore::new(crate::runner::MAX_PARALLEL),
         }
     }
 }

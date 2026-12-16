@@ -37,6 +37,11 @@ pub struct DocEntry {
     /// `CLAUDE_CODE_SESSION_ID` of the session that owns the document.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_session: Option<String>,
+    /// The working folder of the owning session, when it is known. The app
+    /// starts a background run there to resume that session. Cleared whenever
+    /// the owner changes, so it never describes a session that is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_cwd: Option<String>,
 }
 
 /// `~/.sidenote/docs/<id>/threads.json`

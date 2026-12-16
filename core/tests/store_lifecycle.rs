@@ -676,6 +676,20 @@ fn an_autosave_cannot_land_inside_an_apply() {
 // showing and records the suggestion, and accepting one goes back through its
 // editor. These tests stand in for the app, calling the primitives it calls.
 
+/// The switch is the user's. A turn that ends must not flip it back, or the
+/// second answer of a review edits the document outright.
+#[test]
+fn suggesting_mode_outlives_the_turn() {
+    let (_t, store, doc) = setup();
+    let (d, _) = store.register(&doc, Some("sid-a")).unwrap();
+    store.set_suggesting(&d.id, true).unwrap();
+
+    assert!(store.turn_begin(&doc, "sid-a", Duration::ZERO).unwrap().suggesting);
+    store.turn_end(&doc, "sid-a").unwrap();
+
+    assert!(store.turn_begin(&doc, "sid-a", Duration::ZERO).unwrap().suggesting);
+}
+
 /// The whole point of the mode: the file does not move until the user accepts.
 #[test]
 fn a_suggestion_leaves_the_file_alone_until_it_is_accepted() {

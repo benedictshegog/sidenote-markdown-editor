@@ -23,6 +23,7 @@ The cask clears the quarantine flag after install (the app is unsigned; Homebrew
 - `core/`: Rust crate `sidenote-core`. Data model, locked atomic JSON writes, markdown to plain text, selector re-anchoring, snapshots, whitespace-insensitive diff, and the turn operations. Shared by the CLI and the app.
 - `cli/`: the `sidenote` binary. Thin wrapper over `core`; the exit codes are the protocol the Claude Code skill follows (0 ok, 1 error, 2 not registered, 3 locked, 4 new comments during the turn, 5 unlocked by the user).
 - `app/`: Tauri 2 app. React + TypeScript + Milkdown Crepe frontend in `app/src`, Rust backend in `app/src-tauri` (WebSocket server on 127.0.0.1:47293, file watcher, native menu, commands).
+- `app/src-tauri/src/runner.rs`: background answers. When a comment has no live session to go to, the app runs `claude -p` itself (resuming the document's owner session, or a new one), with the turn begun and ended by the app and Bash held to single `sidenote` commands by `sidenote guard-bash`. The brief it sends is `core/src/background_brief.md`. See `docs/decisions/2026-12-16-app-owns-the-loop.md`.
 - `skill/sidenote-review/SKILL.md`: the Claude Code skill. `core` embeds it (`include_str!`), so the app and `sidenote install-skill` write it to `~/.claude/skills/sidenote-review/`. Edit it here, bump `<!-- sidenote-skill-version: N -->`, and the next app launch updates installed copies (hand-edited or newer copies are kept; `sidenote install-skill --force` overwrites).
 
 ## Develop

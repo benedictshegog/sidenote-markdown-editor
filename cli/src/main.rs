@@ -7,7 +7,7 @@ use std::process::{exit, Command};
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand};
-use sidenote_core::{exit as code, store::Applied, SidenoteError, Store, Thread, ThreadStatus};
+use sidenote_core::{exit as code, store::Applied, SidenoteError, Store, ThreadStatus};
 
 #[derive(Parser)]
 #[command(
@@ -174,6 +174,11 @@ enum Cmd {
     },
     /// Print the app directory path.
     Home,
+    /// The hook behind a background run: reads a Claude Code PreToolUse event
+    /// on stdin and exits 2 (refuse) unless a Bash call is one plain
+    /// `sidenote` command. Not for use by hand.
+    #[command(hide = true)]
+    GuardBash,
     /// Install or update the Claude Code skill (~/.claude/skills/sidenote-review).
     InstallSkill {
         /// Overwrite an existing copy even if it is newer or edited.
@@ -349,13 +354,54 @@ fn open_in_app(path: &std::path::Path) -> Result<(), SidenoteError> {
     Ok(())
 }
 
+/// Remember where the owning session works, so the app can resume it there.
+/// Only for a real session: a shell with no session id owns nothing worth
+/// resuming.
+fn note_cwd(store: &Store, doc_id: &str) {
+    let Some(me) = sidenote_core::util::current_session() else { return };
+    if let Ok(cwd) = std::env::current_dir() {
+        let _ = store.note_owner_cwd(doc_id, &me, &cwd);
+    }
+}
+
+fn guard_bash() -> i32 {
+    let mut buf = String::new();
+    if std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf).is_err() {
+        eprintln!("sidenote: cannot read the hook event");
+        return 2;
+    }
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&buf) else {
+        eprintln!("sidenote: the hook event is not JSON");
+        return 2;
+    };
+    if v.get("tool_name").and_then(|t| t.as_str()) != Some("Bash") {
+        return 0;
+    }
+    let command = v
+        .get("tool_input")
+        .and_then(|i| i.get("command"))
+        .and_then(|c| c.as_str())
+        .unwrap_or("");
+    match sidenote_core::guard::bash(command) {
+        Ok(()) => 0,
+        Err(why) => {
+            eprintln!("{why}");
+            2
+        }
+    }
+}
+
 fn run(cli: Cli) -> Result<i32, SidenoteError> {
+    if matches!(cli.cmd, Cmd::GuardBash) {
+        return Ok(guard_bash());
+    }
     let store = Store::open()?;
     match cli.cmd {
         Cmd::Home => {
             println!("{}", store.home().display());
             Ok(0)
         }
+        Cmd::GuardBash => Ok(guard_bash()),
         Cmd::InstallSkill { force } => {
             let (path, outcome) = sidenote_core::install_skill(force)?;
             println!(
@@ -383,6 +429,7 @@ fn run(cli: Cli) -> Result<i32, SidenoteError> {
                     store.doc_dir(&doc.id).display()
                 );
             }
+            note_cwd(&store, &doc.id);
             if open {
                 open_in_app(std::path::Path::new(&doc.path))?;
             }
@@ -390,6 +437,7 @@ fn run(cli: Cli) -> Result<i32, SidenoteError> {
         }
         Cmd::Open { file } => {
             let (doc, _) = store.register(&file.file, Some(&session()))?;
+            note_cwd(&store, &doc.id);
             open_in_app(std::path::Path::new(&doc.path))?;
             Ok(0)
         }
@@ -592,6 +640,7 @@ fn run(cli: Cli) -> Result<i32, SidenoteError> {
                     &session(),
                     Duration::from_secs_f64(wait.max(0.0)),
                 )?;
+                note_cwd(&store, &r.doc.id);
                 if json {
                     println!("{}", serde_json::to_string_pretty(&r).unwrap());
                 } else {
@@ -629,87 +678,10 @@ fn run(cli: Cli) -> Result<i32, SidenoteError> {
     }
 }
 
-fn print_thread(t: &Thread) {
-    let status = match t.status {
-        ThreadStatus::Open => "open",
-        ThreadStatus::Resolved => "resolved",
-        ThreadStatus::Orphaned => "orphaned (anchor text no longer found)",
-    };
-    println!("--- thread {} [{}]", t.id, status);
-    println!("anchored text: {:?}", t.selector.exact);
-    if !t.selector.prefix.is_empty() || !t.selector.suffix.is_empty() {
-        println!(
-            "context: ...{}[[{}]]{}...",
-            t.selector.prefix, t.selector.exact, t.selector.suffix
-        );
-    }
-    for m in &t.messages {
-        let who = match m.author {
-            sidenote_core::Author::User => "user",
-            sidenote_core::Author::Claude => "claude",
-        };
-        println!("[{} {}] {}", who, m.at, m.body);
-    }
-    println!();
-}
-
-/// The mode, and what it means for this turn. Printed wherever a session is
-/// about to start editing, because it changes what `apply` does and therefore
-/// how the replies should be worded.
 fn print_suggesting(r: &sidenote_core::TurnBegin) {
-    if !r.suggesting && r.pending.is_empty() {
-        return;
-    }
-    if r.suggesting {
-        println!("suggesting mode is ON: `apply` proposes the edit and the user accepts or rejects it in the app. Write replies as proposals, and never mark one --done.");
-    }
-    if !r.pending.is_empty() {
-        println!(
-            "{} earlier suggestion(s) still await the user: {}. Do not propose them again.",
-            r.pending.len(),
-            r.pending.iter().map(|s| s.id.as_str()).collect::<Vec<_>>().join(" ")
-        );
-    }
+    print!("{}", sidenote_core::report::suggesting(r));
 }
 
 fn print_turn_begin(r: &sidenote_core::TurnBegin) {
-    println!("document: {} (id {})", r.doc.path, r.doc.id);
-    if let Some(from) = &r.took_over_from {
-        println!("ownership taken over from session {from}");
-    }
-    println!("not locked: run `sidenote lock` before editing the file; replies need no lock.");
-    print_suggesting(r);
-    println!();
-    if r.threads.is_empty() {
-        println!("no threads await a reply.");
-        println!();
-    } else {
-        println!("{} thread(s) await a reply:", r.threads.len());
-        println!();
-        for t in &r.threads {
-            print_thread(t);
-            for s in r.pending.iter().filter(|s| s.thread.as_deref() == Some(t.id.as_str())) {
-                println!(
-                    "pending suggestion {} on this thread: {:?} -> {:?}",
-                    s.id,
-                    s.old.chars().take(80).collect::<String>(),
-                    s.new.chars().take(80).collect::<String>(),
-                );
-                println!(
-                    "  to revise it: `sidenote apply \"<doc>\" --thread {} --old <same old> --new <new version> --reply <why>` (replaces {}); to answer only: `sidenote reply \"<doc>\" {} <text>`",
-                    t.id, s.id, t.id
-                );
-                println!();
-            }
-        }
-    }
-    match (&r.snapshot, r.diff.is_empty()) {
-        (None, _) => println!("no snapshot yet."),
-        (Some(s), true) => println!("no edits by the user since snapshot {s}."),
-        (Some(s), false) => {
-            println!("edits by the user since snapshot {s} (whitespace ignored):");
-            println!();
-            print!("{}", r.diff);
-        }
-    }
+    print!("{}", sidenote_core::report::turn_begin(r));
 }

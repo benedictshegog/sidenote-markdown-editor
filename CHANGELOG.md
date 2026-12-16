@@ -1,5 +1,12 @@
 # Release notes
 
+## Unreleased
+
+- Comments now get an answer when no Claude Code session is open. Sidenote starts Claude Code in the background, and the reply and the edit arrive in the app as before.
+- A document that no session ever opened can be reviewed too. Open any markdown file, comment, and Claude answers.
+- When a background answer fails, the comment says why and has a Retry button. Settings has a new Background answers section to turn it off or to pick the model and effort.
+- Suggesting mode now stays on. It used to switch itself off after Claude's first answer, so later edits went straight into the document.
+
 ## 0.1.49 (2026-12-03)
 
 - Closing or opening a tab is quick again. Each one used to read the comments of every document you ever opened, which took a second or more on a Mac with a virus scanner.

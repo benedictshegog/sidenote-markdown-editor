@@ -21,6 +21,7 @@ import {
   type DocEntry,
   type ListenerStatus,
   type Pane,
+  type RunStatus,
   type ToastAction,
   type StateView,
   type Suggestion,
@@ -190,6 +191,11 @@ export const DocumentView = forwardRef<DocumentActions, Props>(
     const draftBody = useRef("");
     const [stateView, setStateView] = useState<StateView | null>(null);
     const [listeners, setListeners] = useState<ListenerStatus | null>(null);
+    // The background run for this document, if the app is answering itself.
+    const [run, setRun] = useState<RunStatus | null>(null);
+    // Set once the reload scheduler exists, further down; `answerWaiting` is
+    // declared before it and needs to ask for a thread refresh.
+    const scheduleReloadRef = useRef<(() => void) | null>(null);
     const [panelForced, setPanelForced] = useState<boolean | null>(null);
     const [showResolved, setShowResolved] = useState(false);
     const [showSource, setShowSource] = useState(false);
@@ -268,6 +274,22 @@ export const DocumentView = forwardRef<DocumentActions, Props>(
     const refreshListeners = useCallback(async () => {
       setListeners(await ipc.listenerStatus(docRef.current.id));
     }, []);
+
+    const refreshRun = useCallback(async () => {
+      setRun(await ipc.runnerStatus(docRef.current.id).catch(() => null));
+    }, []);
+
+    // Send the comments that wait on this document for a background answer:
+    // the Retry on a failed run, and the Answer on a comment nobody took.
+    const answerWaiting = useCallback(async () => {
+      try {
+        await ipc.runnerStart(docRef.current.id);
+      } catch (err) {
+        onToast(`${err}`);
+      }
+      await refreshRun();
+      scheduleReloadRef.current?.();
+    }, [onToast, refreshRun]);
 
     const refreshState = useCallback(async () => {
       setStateView(await ipc.readState(docRef.current.id));
@@ -418,8 +440,9 @@ export const DocumentView = forwardRef<DocumentActions, Props>(
         setSuggestions(sv.suggestions);
         setSelectedSug(null);
         await refreshListeners();
+        await refreshRun();
       },
-      [refreshListeners],
+      [refreshListeners, refreshRun],
     );
 
     useEffect(() => {
@@ -477,9 +500,11 @@ export const DocumentView = forwardRef<DocumentActions, Props>(
     // re-render.
     useEffect(() => {
       if (!loaded) return;
-      const items = listeners?.connected ? presenceOf(threads, stateView) : [];
+      // A background run is Claude at work as much as a connected session is.
+      const present = listeners?.connected || run?.state === "running";
+      const items = present ? presenceOf(threads, stateView) : [];
       void editor.current?.setPresence(items);
-    }, [loaded, threads, stateView, listeners?.connected, presenceEpoch]);
+    }, [loaded, threads, stateView, listeners?.connected, run?.state, presenceEpoch]);
 
     // Nothing on disk changes when the flash expires, so schedule the redraw.
     // Its own counter rather than `tick`: this has to redraw the decorations,
@@ -636,11 +661,25 @@ export const DocumentView = forwardRef<DocumentActions, Props>(
         scheduleReload();
       });
       const un2 = listen("listeners-changed", () => void refreshListeners());
+      const un3 = listen<RunStatus>("runner-changed", (e) => {
+        if (e.payload.doc !== docRef.current.id) return;
+        setRun(e.payload);
+        // The run's last act is `turn end`, which clears the marks on the
+        // threads; do not wait for the file watcher to say so.
+        pendingReload.current.threads = true;
+        pendingReload.current.state = true;
+        scheduleReload();
+      });
       return () => {
         void un1.then((f) => f());
         void un2.then((f) => f());
+        void un3.then((f) => f());
       };
     }, [refreshListeners, scheduleReload]);
+    scheduleReloadRef.current = () => {
+      pendingReload.current.threads = true;
+      scheduleReload();
+    };
 
     // ---- edits from the CLI -------------------------------------------------
 
@@ -1041,7 +1080,7 @@ export const DocumentView = forwardRef<DocumentActions, Props>(
           setThreads((ts) =>
             ts.map((x) => (x.id === t.id ? { ...x, working: true } : x)),
           );
-        if (r.delivered === 0)
+        if (r.delivered === 0 && !r.background)
           onToast("Saved. It reaches Claude Code when a session connects.");
         await refreshListeners();
       },
@@ -1075,7 +1114,7 @@ export const DocumentView = forwardRef<DocumentActions, Props>(
           setThreads((ts) =>
             ts.map((x) => (x.id === t.id ? { ...x, working: true } : x)),
           );
-        if (r.delivered === 0)
+        if (r.delivered === 0 && !r.background)
           onToast("Saved. It reaches Claude Code when a session connects.");
       },
       [refreshSuggestions, onToast],
@@ -1370,7 +1409,8 @@ export const DocumentView = forwardRef<DocumentActions, Props>(
     useEffect(() => {
       if (!active || !loaded || coachSeen()) return;
       if (listeners === null) return; // status not in yet; do not guess
-      if (listeners.connected) return;
+      // Nothing to connect when the app answers by itself.
+      if (listeners.connected || listeners.background) return;
       // Let the document paint first: a tip that arrives with the text reads as
       // part of the chrome and gets dismissed without being read.
       const t = window.setTimeout(() => setCoach(true), 900);
@@ -1424,12 +1464,18 @@ export const DocumentView = forwardRef<DocumentActions, Props>(
     // session or it waits. Which session, and whether some unrelated one is
     // running, is not the reader's problem — only the owner can write to this
     // document, so nobody else could pick the comment up anyway.
-    const dotClass = listeners?.connected ? "dot-green" : "dot-grey";
+    //
+    // With background answers on there is one outcome: a comment is answered,
+    // by the open session if there is one and by the app if not.
+    const reaches = !!listeners && (listeners.connected || listeners.background);
+    const dotClass = reaches ? "dot-green" : "dot-grey";
     const dotTitle = listeners?.port_error
       ? `Listener port unavailable: ${listeners.port_error}`
       : listeners?.connected
         ? "Connected. Comments go straight to Claude Code."
-        : "Not connected. Comments wait here until a session picks them up. Click for the connect prompt.";
+        : listeners?.background
+          ? "No session is open. Claude Code answers comments in the background."
+          : "Not connected. Comments wait here until a session picks them up. Click for the connect prompt.";
 
     const marginOpen = panelVisible && !!loaded && panelMode === "threads";
     const sideOpen = panelVisible && !!loaded && panelMode === "versions";
@@ -1443,7 +1489,7 @@ export const DocumentView = forwardRef<DocumentActions, Props>(
           <span className="pill-menu" onMouseDown={(e) => e.stopPropagation()}>
             <button
               type="button"
-              className={`session ${listeners?.connected ? "is-on" : ""}`}
+              className={`session ${reaches ? "is-on" : ""}`}
               title={dotTitle}
               onClick={() => {
                 // One popover at a time: the two hang from the same pill.
@@ -1487,6 +1533,8 @@ export const DocumentView = forwardRef<DocumentActions, Props>(
                       from one that never existed. */}
                   {listeners?.connected
                     ? "This document’s Claude Code session is connected. Pasting the prompt into another session moves the document to that one."
+                    : listeners?.background
+                      ? "No Claude Code session is open for this document, so Sidenote starts Claude Code in the background to answer your comments. To work on it in a terminal instead, paste the connect prompt into a session."
                     : listeners?.owner
                       ? "This document’s Claude Code session is no longer running. Paste the connect prompt into a session to pick the comments up."
                       : "No Claude Code session is connected. Paste the connect prompt into a Claude Code session to connect one."}
@@ -1821,6 +1869,13 @@ export const DocumentView = forwardRef<DocumentActions, Props>(
                   onSelectSuggestion={setSelectedSug}
                   onDecide={(id, accept) => void decide(id, accept)}
                   onReplySuggestion={(id, b) => void replySuggestion(id, b)}
+                  runError={run?.state === "failed" ? (run.error ?? "The answer failed.") : null}
+                  canAnswer={
+                    !!listeners?.background &&
+                    !listeners.owner_connected &&
+                    run?.state !== "running"
+                  }
+                  onAnswer={() => void answerWaiting()}
                 />
               )}
             </div>

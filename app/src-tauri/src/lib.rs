@@ -33,6 +33,7 @@
 
 mod commands;
 mod menu;
+mod runner;
 mod state;
 mod update;
 mod watch;
@@ -317,6 +318,11 @@ pub fn run() {
             commands::make_selectors,
             commands::emit_event,
             commands::listener_status,
+            commands::runner_status,
+            commands::runner_start,
+            commands::runner_config,
+            commands::set_runner_config,
+            commands::claude_status,
             commands::relink_doc,
             commands::forget_doc,
             commands::list_snapshots,
@@ -418,6 +424,13 @@ pub fn run() {
         RunEvent::Exit => {
             let state = app.state::<Arc<AppState>>();
             let _ = state.store.clear_listeners();
+            // A background run dies with the app, before the `turn end` that
+            // would clear its marks. Clear them here, so the cards do not
+            // open next time still promising its reply.
+            let running: Vec<String> = state.runner.lock().unwrap().running.iter().cloned().collect();
+            for id in running {
+                let _ = state.store.clear_working(&id);
+            }
         }
         _ => {}
     });

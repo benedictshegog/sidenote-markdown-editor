@@ -6,6 +6,8 @@ import type {
   CliStatus,
   DocEntry,
   ListenerStatus,
+  RunnerConfig,
+  RunStatus,
   Selector,
   SnapshotInfo,
   StateFile,
@@ -60,7 +62,17 @@ export const ipc = {
   makeSelectors: (text: string, ranges: [number, number][]) =>
     invoke<Selector[]>('make_selectors', { text, ranges }),
   emitEvent: (id: string, event: 'comment' | 'reply' | 'resolve', thread: string) =>
-    invoke<{ delivered: number; to_owner: boolean; marked: boolean }>('emit_event', { id, event, thread }),
+    invoke<{ delivered: number; to_owner: boolean; marked: boolean; background: boolean }>('emit_event', {
+      id,
+      event,
+      thread,
+    }),
+  runnerStatus: (id: string) => invoke<RunStatus>('runner_status', { id }),
+  /** Answer the document's waiting comments in the background, now. */
+  runnerStart: (id: string) => invoke<boolean>('runner_start', { id }),
+  setRunnerConfig: (config: RunnerConfig) => invoke<void>('set_runner_config', { config }),
+  /** Where `claude` was found, or null. */
+  claudeStatus: () => invoke<string | null>('claude_status'),
   listenerStatus: (id?: string | null) => invoke<ListenerStatus>('listener_status', { id: id ?? null }),
   relinkDoc: (id: string, path: string) => invoke<DocEntry>('relink_doc', { id, path }),
   forgetDoc: (id: string) => invoke<void>('forget_doc', { id }),

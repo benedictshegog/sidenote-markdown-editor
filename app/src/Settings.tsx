@@ -4,7 +4,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { message } from '@tauri-apps/plugin-dialog'
 import { ipc } from './ipc'
 import { checkedAgo } from './Update'
-import type { CliStatus, UpdateStatus } from './types'
+import type { CliStatus, RunnerConfig, UpdateStatus } from './types'
 
 export type Appearance = 'system' | 'light' | 'dark'
 
@@ -56,7 +56,42 @@ export function applyContents(show: boolean) {
   void ipc.setMenuChecked('toggle_toc', show)
 }
 
+const RUNNER_KEY = 'sidenote.background'
+
+/** Background answers: on, at low effort, with Claude Code's own model. Low
+ *  because the job is small (one edit, one reply) and the wait is the cost. */
+export const DEFAULT_RUNNER: RunnerConfig = { enabled: true, model: null, effort: 'low', claude_path: null }
+
+export function loadRunnerConfig(): RunnerConfig {
+  try {
+    return { ...DEFAULT_RUNNER, ...(JSON.parse(localStorage.getItem(RUNNER_KEY) ?? '{}') as Partial<RunnerConfig>) }
+  } catch {
+    return DEFAULT_RUNNER
+  }
+}
+
+/** The backend runs the background answers, so it needs the settings; this
+ *  window's storage is only where they are kept between launches. */
+export function applyRunnerConfig(config: RunnerConfig) {
+  localStorage.setItem(RUNNER_KEY, JSON.stringify(config))
+  void ipc.setRunnerConfig(config).catch(() => {})
+}
+
+const MODELS: [string | null, string][] = [
+  [null, 'Default'],
+  ['fable', 'Fable'],
+  ['opus', 'Opus'],
+  ['sonnet', 'Sonnet'],
+  ['haiku', 'Haiku'],
+]
+const EFFORTS: [string, string][] = [
+  ['low', 'Low'],
+  ['medium', 'Medium'],
+  ['high', 'High'],
+]
+
 export function loadPreferences() {
+  applyRunnerConfig(loadRunnerConfig())
   applyContents(localStorage.getItem('sidenote.toc') !== 'off')
   window.addEventListener('storage', (e) => {
     if (e.key === 'sidenote.toc') applyContents(e.newValue !== 'off')
@@ -87,8 +122,18 @@ export function Settings({ onClose, onToast, onCheckUpdates, onReleaseNotes }: P
   const [md, setMd] = useState<{ is_default: boolean; current?: string | null } | null>(null)
   const [version, setVersion] = useState('')
   const [update, setUpdate] = useState<UpdateStatus | null>(null)
+  const [runner, setRunner] = useState<RunnerConfig>(loadRunnerConfig)
+  const [claude, setClaude] = useState<string | null | undefined>(undefined)
+
+  const changeRunner = (patch: Partial<RunnerConfig>) => {
+    const next = { ...runner, ...patch }
+    setRunner(next)
+    applyRunnerConfig(next)
+    if ('claude_path' in patch) void ipc.claudeStatus().then(setClaude, () => setClaude(null))
+  }
 
   const refresh = async () => {
+    setClaude(await ipc.claudeStatus().catch(() => null))
     setCli(await ipc.cliStatus().catch(() => null))
     setSkill(await ipc.skillStatus().catch(() => null))
     setHome(await ipc.sidenoteHome().catch(() => ''))
@@ -207,6 +252,85 @@ export function Settings({ onClose, onToast, onCheckUpdates, onReleaseNotes }: P
               </button>
             </div>
           )}
+        </section>
+
+        <section className="pref">
+          <div className="pref-label">Background answers</div>
+          <p className="pref-help">
+            When no Claude Code session is open for a document, Sidenote starts Claude Code itself to answer your
+            comments. It uses your Claude plan. A session that is open in your terminal still answers there.
+          </p>
+          <div className="pref-rows">
+            <div className="pref-row">
+              <span>Answer in the background</span>
+              <div className="segmented" role="radiogroup" aria-label="Answer in the background">
+                {[true, false].map((on) => (
+                  <button
+                    key={String(on)}
+                    type="button"
+                    role="radio"
+                    aria-checked={runner.enabled === on}
+                    className={runner.enabled === on ? 'is-on' : ''}
+                    onClick={() => changeRunner({ enabled: on })}
+                  >
+                    {on ? 'On' : 'Off'}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="pref-row">
+              <span>Model</span>
+              <div className="segmented" role="radiogroup" aria-label="Model">
+                {MODELS.map(([key, label]) => (
+                  <button
+                    key={label}
+                    type="button"
+                    role="radio"
+                    aria-checked={(runner.model ?? null) === key}
+                    className={(runner.model ?? null) === key ? 'is-on' : ''}
+                    onClick={() => changeRunner({ model: key })}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="pref-row">
+              <span>Effort</span>
+              <div className="segmented" role="radiogroup" aria-label="Effort">
+                {EFFORTS.map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    role="radio"
+                    aria-checked={(runner.effort ?? 'low') === key}
+                    className={(runner.effort ?? 'low') === key ? 'is-on' : ''}
+                    onClick={() => changeRunner({ effort: key })}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="pref-row">
+              <span>Claude Code</span>
+              <span className={claude ? 'ok' : 'muted'}>
+                {claude === undefined ? '' : (claude ?? 'not found')}
+              </span>
+            </div>
+            <div className="pref-row">
+              <span>Path to claude</span>
+              <input
+                className="pref-input"
+                type="text"
+                spellCheck={false}
+                placeholder="Automatic"
+                aria-label="Path to claude"
+                value={runner.claude_path ?? ''}
+                onChange={(e) => changeRunner({ claude_path: e.target.value || null })}
+              />
+            </div>
+          </div>
         </section>
 
         <section className="pref">

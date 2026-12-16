@@ -11,7 +11,7 @@ use sidenote_core::suggest::{Seg, Suggestion};
 use sidenote_core::{DocEntry, Selector, StateFile, Store, Thread, ThreadStatus, ThreadsFile};
 
 use crate::state::AppState;
-use crate::{menu, watch, ws};
+use crate::{menu, runner, watch, ws};
 
 type S<'a> = State<'a, Arc<AppState>>;
 
@@ -39,6 +39,8 @@ pub struct ListenerStatus {
     pub connected: bool,
     pub sessions: Vec<String>,
     pub port_error: Option<String>,
+    /// With no session connected, the app answers in the background.
+    pub background: bool,
 }
 
 #[derive(Deserialize)]
@@ -550,13 +552,17 @@ pub struct EmitResult {
     pub delivered: usize,
     pub to_owner: bool,
     /// The thread was marked as in a session's hands (👀), because a session
-    /// took the frame.
+    /// took the frame, or the app took it for a background run.
     pub marked: bool,
+    /// No session took it, so the app is answering in the background.
+    pub background: bool,
 }
 
-/// Send a frame to the owning Claude session (or broadcast).
+/// Hand a comment to whoever answers it: the owning Claude session when it is
+/// connected, a background run when it is not.
 #[tauri::command]
 pub fn emit_event(
+    app: AppHandle,
     state: S,
     id: String,
     event: String,
@@ -576,26 +582,108 @@ pub fn emit_event(
             .map(|o| hub.clients.values().any(|c| c.session.as_deref() == Some(o)))
             .unwrap_or(false)
     };
-    let delivered = ws::route(&state, owner, &frame);
+    let answers = matches!(event.as_str(), "comment" | "reply");
+    let background_on = state.runner.lock().unwrap().config.enabled;
 
-    // 👀 means a Claude Code session has the comment, and the socket taking
-    // the frame is that moment — waiting for the session to run `sidenote ack`
-    // would wait on a model turn, which can be seconds or, if it is busy,
-    // much longer. A frame nobody took marks nothing, so the eye never
-    // promises a reader that does not exist.
-    let marked = delivered > 0
-        && matches!(event.as_str(), "comment" | "reply")
-        && state
+    // A document nobody owns used to go to every connected session, for one
+    // of them to adopt. That was tolerable when a session connected only
+    // because the user pointed it at a document. Sessions now listen from the
+    // moment they start, so a broadcast would hand one comment to all of them.
+    // With background answers on, an unowned document is the app's to answer.
+    let delivered = if owner.is_none() && background_on && answers {
+        0
+    } else {
+        ws::route(&state, owner, &frame)
+    };
+
+    let path = Path::new(&doc.path);
+    let mark = |state: &AppState| {
+        state
             .store
-            .ack(Path::new(&doc.path), std::slice::from_ref(&thread))
+            .ack(path, std::slice::from_ref(&thread))
             .map_err(|e| log::warn!("emit_event: cannot mark {thread}: {e}"))
-            .is_ok_and(|n| n > 0);
+            .is_ok_and(|n| n > 0)
+    };
+
+    // 👀 means the comment is in hand, and the socket taking the frame is that
+    // moment — waiting for the session to run `sidenote ack` would wait on a
+    // model turn, which can be seconds or, if it is busy, much longer. A frame
+    // nobody took marks nothing unless the app itself takes it, so the eye
+    // never promises a reader that does not exist.
+    let mut marked = delivered > 0 && answers && mark(&state);
+    let mut background = false;
+    if delivered == 0 && answers && background_on {
+        // Mark first: a run that fails at once clears the marks, and a mark
+        // made after that would be left standing.
+        marked = mark(&state);
+        background = runner::request(&app, state.inner(), &doc.id);
+    }
 
     Ok(EmitResult {
         delivered,
         to_owner: owner_connected,
         marked,
+        background,
     })
+}
+
+/// What the background runner is doing for a document.
+#[tauri::command]
+pub fn runner_status(state: S, id: String) -> runner::RunStatus {
+    runner::status(&state, &id)
+}
+
+/// Answer the document's waiting comments now: the Retry on a failed run, and
+/// the way in for comments that waited before background answers existed.
+#[tauri::command]
+pub fn runner_start(app: AppHandle, state: S, id: String) -> Result<bool, String> {
+    let doc = state.store.doc_by_id(&id).map_err(err)?;
+    if let Some(owner) = doc.owner_session.as_deref() {
+        let live = state
+            .hub
+            .lock()
+            .unwrap()
+            .clients
+            .values()
+            .any(|c| c.session.as_deref() == Some(owner));
+        if live {
+            return Err("This document's Claude Code session is open and will answer.".into());
+        }
+    }
+    // Mark what is about to be answered, as a new comment's own request
+    // does, so the card shows a reply on its way from the click.
+    let waiting: Vec<String> = state
+        .store
+        .threads(Path::new(&doc.path), false)
+        .map_err(err)?
+        .into_iter()
+        .filter(|t| t.awaits_claude())
+        .map(|t| t.id)
+        .collect();
+    if state.runner.lock().unwrap().config.enabled && !waiting.is_empty() {
+        let _ = state.store.ack(Path::new(&doc.path), &waiting);
+    }
+    Ok(runner::request(&app, state.inner(), &id))
+}
+
+#[tauri::command]
+pub fn runner_config(state: S) -> runner::Config {
+    state.runner.lock().unwrap().config.clone()
+}
+
+/// The UI keeps the durable copy of these settings and sends it here at
+/// startup and on every change.
+#[tauri::command]
+pub fn set_runner_config(app: AppHandle, state: S, config: runner::Config) {
+    state.runner.lock().unwrap().config = config;
+    let _ = app.emit("listeners-changed", ());
+}
+
+/// Where `claude` was found, for the Settings row. `None` when it was not.
+#[tauri::command]
+pub fn claude_status(state: S) -> Option<String> {
+    let config = state.runner.lock().unwrap().config.clone();
+    runner::find_claude(&config).map(|p| p.to_string_lossy().into_owned())
 }
 
 /// The UI's answer to an `apply-request` event: `{ok, landed}` or
@@ -632,6 +720,7 @@ pub fn listener_status(state: S, id: Option<String>) -> Result<ListenerStatus, S
         connected,
         sessions,
         port_error: hub.port_error.clone(),
+        background: state.runner.lock().unwrap().config.enabled,
     })
 }
 
@@ -1327,6 +1416,7 @@ mod tests {
             registered_at: String::new(),
             last_opened: String::new(),
             owner_session: None,
+            owner_cwd: None,
         }
     }
 

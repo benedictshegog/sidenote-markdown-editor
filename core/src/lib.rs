@@ -5,8 +5,10 @@ pub mod anchor;
 pub mod diff;
 pub mod error;
 pub mod fsutil;
+pub mod guard;
 pub mod model;
 pub mod plain;
+pub mod report;
 pub mod snapshots;
 pub mod store;
 pub mod suggest;
@@ -34,6 +36,10 @@ pub fn app_port() -> u16 {
         DEFAULT_PORT
     }
 }
+/// The instructions a background run gets ahead of the `turn begin` report.
+/// A file rather than a string so it reads, diffs and reviews as prose.
+pub const BACKGROUND_BRIEF: &str = include_str!("background_brief.md");
+
 pub use error::{exit, Result, SidenoteError};
 pub use model::*;
 pub use plain::plain_text;

@@ -233,6 +233,9 @@ impl Store {
                 d.title = title.clone();
                 d.last_opened = ts.clone();
                 if let Some(s) = session {
+                    if d.owner_session.as_deref() != Some(s) {
+                        d.owner_cwd = None;
+                    }
                     d.owner_session = Some(s.to_string());
                 }
             })?;
@@ -258,6 +261,7 @@ impl Store {
             registered_at: ts.clone(),
             last_opened: ts,
             owner_session: session.map(|s| s.to_string()),
+            owner_cwd: None,
         };
         update_json::<IndexFile, _, _>(&self.index_path(), |idx| {
             idx.version = INDEX_VERSION;
@@ -472,6 +476,16 @@ impl Store {
     /// owner has gone. Every other write goes through here, so a second
     /// session cannot edit the file or answer a thread behind the owner's
     /// back. A document nobody owns is open to whoever gets there first.
+    /// Record the working folder of the owning session. A no-op when
+    /// `session` is not the owner: only the owner's folder is worth keeping.
+    pub fn note_owner_cwd(&self, id: &str, session: &str, cwd: &Path) -> Result<DocEntry> {
+        self.update_doc(id, |d| {
+            if d.owner_session.as_deref() == Some(session) {
+                d.owner_cwd = Some(cwd.to_string_lossy().into_owned());
+            }
+        })
+    }
+
     fn require_owner(&self, doc: &DocEntry, me: &str) -> Result<()> {
         match doc.owner_session.as_deref() {
             Some(owner) if owner != me => Err(SidenoteError::NotOwner {
@@ -621,7 +635,10 @@ impl Store {
             }
         }
         let doc = if doc.owner_session.as_deref() != Some(session) {
-            self.update_doc(&doc.id, |d| d.owner_session = Some(session.to_string()))?
+            self.update_doc(&doc.id, |d| {
+                d.owner_session = Some(session.to_string());
+                d.owner_cwd = None;
+            })?
         } else {
             doc
         };
@@ -781,6 +798,19 @@ impl Store {
     /// A Claude-initiated thread on `exact`: for a change made outside any
     /// comment, or a question on a passage. The thread starts with a Claude
     /// message, so it does not await Claude.
+    /// Take back every "in hand" mark on a document. `turn end` does this for
+    /// a turn that ran; this is for one that never began, where the app
+    /// marked the threads and then could not start Claude at all.
+    pub fn clear_working(&self, id: &str) -> Result<()> {
+        self.update_threads(id, |tf| {
+            for t in tf.threads.iter_mut() {
+                t.working = false;
+                t.working_since = None;
+            }
+            Ok(())
+        })
+    }
+
     pub fn note(&self, path: &Path, session: &str, exact: &str, body: &str) -> Result<Thread> {
         let doc = self.require_doc(path)?;
         self.require_owner(&doc, session)?;
@@ -1528,7 +1558,13 @@ impl Store {
                 (Some(at), Some(sess)) if sess == session && !s.busy => Some(at.clone()),
                 _ => None,
             };
-            *s = StateFile::default();
+            // Suggesting mode is the user's switch, not part of the turn.
+            // Resetting it here turned it off after the first answer, and
+            // the next edit went straight into the document.
+            *s = StateFile {
+                suggesting: s.suggesting,
+                ..StateFile::default()
+            };
             Ok(hit)
         })?;
         // Nothing is in hand once the turn is over.

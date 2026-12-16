@@ -21,7 +21,8 @@ log = "0.4"
 tauri = { version = "2.11.3", features = ["macos-private-api"] }
 tauri-plugin-log = "2"
 sidenote-core = { version = "0.1.0", path = "../../core" }
-tokio = { version = "1.53.1", features = ["rt-multi-thread", "net", "sync", "macros", "time"] }
+tokio = { version = "1.53.1", features = ["rt-multi-thread", "net", "sync", "macros", "time", "process", "io-util"] }
+uuid = { version = "1", features = ["v4"] }
 tokio-tungstenite = "0.29.0"
 futures-util = "0.3.34"
 notify = "8.2.0"
