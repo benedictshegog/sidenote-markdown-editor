@@ -1,6 +1,6 @@
 # Release notes
 
-## Unreleased
+## 0.1.50 (2026-12-16)
 
 - Comments now get an answer when no Claude Code session is open. Sidenote starts Claude Code in the background, and the reply and the edit arrive in the app as before.
 - A document that no session ever opened can be reviewed too. Open any markdown file, comment, and Claude answers.
