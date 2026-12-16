@@ -144,14 +144,16 @@ pub fn request(app: &AppHandle, state: &Arc<AppState>, doc_id: &str) -> bool {
     let doc_id = doc_id.to_string();
     tauri::async_runtime::spawn(async move {
         let result = drive(&state, &doc_id).await;
-        {
+        // `drive` took the document out of `running` itself when it ended
+        // well, in the same step that found no further request. Doing it
+        // here instead left a gap in which a request was recorded and then
+        // thrown away.
+        if let Err(e) = &result {
+            log::warn!("runner: {doc_id}: {e}");
             let mut r = state.runner.lock().unwrap();
             r.running.remove(&doc_id);
             r.again.remove(&doc_id);
-            if let Err(e) = &result {
-                log::warn!("runner: {doc_id}: {e}");
-                r.failed.insert(doc_id.clone(), e.clone());
-            }
+            r.failed.insert(doc_id.clone(), e.clone());
         }
         // A run that failed before its turn began (Claude Code missing, the
         // document locked) never reached the `turn end` that clears the 👀.
@@ -162,9 +164,57 @@ pub fn request(app: &AppHandle, state: &Arc<AppState>, doc_id: &str) -> bool {
                 log::warn!("runner: cannot clear marks on {doc_id}: {e}");
             }
         }
+        // The owner's session may have connected while this ran. Its socket
+        // was told nothing about this document then (see `ws::replay_pending`),
+        // so whatever still waits is handed to it now, and it is the one that
+        // answers: an error here would only offer a Retry that must not run.
+        if crate::ws::replay_doc(&state, &doc_id) > 0 {
+            state.runner.lock().unwrap().failed.remove(&doc_id);
+        }
         publish(&app, &state, &doc_id);
     });
     true
+}
+
+/// Is a run in flight for this document?
+pub fn is_running(state: &AppState, doc_id: &str) -> bool {
+    state.runner.lock().unwrap().running.contains(doc_id)
+}
+
+/// Forget a document's last failure, when something else has taken the
+/// comments on: a live session, or the user turning background answers off.
+pub fn forget_failure(app: &AppHandle, state: &AppState, doc_id: &str) {
+    if state.runner.lock().unwrap().failed.remove(doc_id).is_some() {
+        publish(app, state, doc_id);
+    }
+}
+
+/// Background answers were turned off: the errors on screen offer a Retry
+/// that would do nothing.
+pub fn forget_all_failures(app: &AppHandle, state: &AppState) {
+    let ids: Vec<String> = state.runner.lock().unwrap().failed.drain().map(|(k, _)| k).collect();
+    for id in ids {
+        publish(app, state, &id);
+    }
+}
+
+/// Process ids of the `claude` children in flight. The app's exit does not
+/// drop the tasks that own them, so `kill_on_drop` never fires there.
+static CHILDREN: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
+/// End every background run. Called as the app exits: a run left alive would
+/// post replies after its marks were cleared, with no `turn end` to follow.
+pub fn kill_children() {
+    let pids: Vec<u32> = CHILDREN.lock().unwrap().drain(..).collect();
+    for pid in pids {
+        let _ = std::process::Command::new("/bin/kill").arg(pid.to_string()).status();
+    }
+}
+
+fn finish(state: &AppState, doc_id: &str) {
+    let mut r = state.runner.lock().unwrap();
+    r.running.remove(doc_id);
+    r.again.remove(doc_id);
 }
 
 /// Is this session connected to the app right now?
@@ -194,16 +244,22 @@ async fn drive(state: &Arc<AppState>, doc_id: &str) -> Result<(), String> {
         let doc = state.store.doc_by_id(doc_id).map_err(|e| e.to_string())?;
         if let Some(owner) = doc.owner_session.as_deref() {
             if connected(state, owner) {
+                finish(state, doc_id);
                 return Ok(());
             }
         }
 
-        let claude = find_claude(&config).ok_or_else(|| {
+        let claude = find_claude_bounded(&config).await.ok_or_else(|| {
             "Claude Code was not found. Set its path in Settings.".to_string()
         })?;
         let more = answer_once(&state.store, &config, doc_id, &claude, &cli_dir()).await?;
-        let again = state.runner.lock().unwrap().again.remove(doc_id);
+        // One step, under one lock: either another request is on record and
+        // this goes round again, or the document stops being `running`. A
+        // request can then never land between the two and be lost.
+        let mut r = state.runner.lock().unwrap();
+        let again = r.again.remove(doc_id);
         if !more && !again {
+            r.running.remove(doc_id);
             return Ok(());
         }
     }
@@ -224,6 +280,17 @@ pub fn cli_dir() -> PathBuf {
 /// Find the `claude` program. An app started from Finder has none of the
 /// shell's `PATH`, so the usual places are tried by name before asking a
 /// login shell, which is slow and is the last resort.
+/// `find_claude` off the async runtime, and not for ever: its last resort is
+/// a login shell, and a profile that hangs would hold a run at "running".
+pub async fn find_claude_bounded(config: &Config) -> Option<PathBuf> {
+    let config = config.clone();
+    let found = tokio::task::spawn_blocking(move || find_claude(&config));
+    match tokio::time::timeout(Duration::from_secs(8), found).await {
+        Ok(Ok(p)) => p,
+        _ => None,
+    }
+}
+
 pub fn find_claude(config: &Config) -> Option<PathBuf> {
     let explicit = config
         .claude_path
@@ -382,7 +449,7 @@ async fn one_turn(
         sidenote_core::BACKGROUND_BRIEF.trim(),
         sidenote_core::report::turn_begin(&begin)
     );
-    let launched = launch(config, claude, cli_dir, &cwd, &doc_dir, session, resume, &prompt).await;
+    let launched = launch(config, claude, cli_dir, &cwd, path, session, resume, &prompt).await;
 
     // The turn ends whatever Claude did: the threads must stop showing as in
     // hand, and a snapshot is due if the text moved.
@@ -447,7 +514,7 @@ async fn launch(
     claude: &Path,
     cli_dir: &Path,
     cwd: &Path,
-    doc_dir: &Path,
+    doc: &Path,
     session: &str,
     resume: bool,
     prompt: &str,
@@ -471,6 +538,7 @@ async fn launch(
     cmd.arg("--strict-mcp-config");
     cmd.args(["--output-format", "json"]);
     cmd.arg("--settings").arg(settings);
+    let doc_dir = doc.parent().unwrap_or(Path::new("/"));
     if cwd != doc_dir {
         cmd.arg("--add-dir").arg(doc_dir);
     }
@@ -493,6 +561,8 @@ async fn launch(
     for key in SESSION_ENV {
         cmd.env_remove(key);
     }
+    // The guard hook reads this to hold the run to its own document.
+    cmd.env("SIDENOTE_RUN_DOC", doc);
     cmd.current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -502,7 +572,15 @@ async fn launch(
     let child = cmd
         .spawn()
         .map_err(|e| TurnError::Other(format!("Claude Code could not be started: {e}")))?;
-    let out = match tokio::time::timeout(RUN_TIMEOUT, child.wait_with_output()).await {
+    let pid = child.id();
+    if let Some(pid) = pid {
+        CHILDREN.lock().unwrap().push(pid);
+    }
+    let waited = tokio::time::timeout(RUN_TIMEOUT, child.wait_with_output()).await;
+    if let Some(pid) = pid {
+        CHILDREN.lock().unwrap().retain(|p| *p != pid);
+    }
+    let out = match waited {
         Ok(Ok(out)) => out,
         Ok(Err(e)) => return Err(TurnError::Other(format!("Claude Code stopped: {e}"))),
         // Dropping the future drops the child, and `kill_on_drop` ends it.

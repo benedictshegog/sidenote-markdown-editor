@@ -610,6 +610,9 @@ pub fn emit_event(
     // model turn, which can be seconds or, if it is busy, much longer. A frame
     // nobody took marks nothing unless the app itself takes it, so the eye
     // never promises a reader that does not exist.
+    if delivered > 0 {
+        runner::forget_failure(&app, &state, &doc.id);
+    }
     let mut marked = delivered > 0 && answers && mark(&state);
     let mut background = false;
     if delivered == 0 && answers && background_on {
@@ -647,7 +650,11 @@ pub fn runner_start(app: AppHandle, state: S, id: String) -> Result<bool, String
             .values()
             .any(|c| c.session.as_deref() == Some(owner));
         if live {
-            return Err("This document's Claude Code session is open and will answer.".into());
+            // The session is there after all: hand it the comments, and drop
+            // the error that offered this button.
+            crate::ws::replay_doc(&state, &id);
+            runner::forget_failure(&app, &state, &id);
+            return Ok(true);
         }
     }
     // Mark what is about to be answered, as a new comment's own request
@@ -675,15 +682,21 @@ pub fn runner_config(state: S) -> runner::Config {
 /// startup and on every change.
 #[tauri::command]
 pub fn set_runner_config(app: AppHandle, state: S, config: runner::Config) {
+    let off = !config.enabled;
     state.runner.lock().unwrap().config = config;
+    if off {
+        runner::forget_all_failures(&app, &state);
+    }
     let _ = app.emit("listeners-changed", ());
 }
 
 /// Where `claude` was found, for the Settings row. `None` when it was not.
 #[tauri::command]
-pub fn claude_status(state: S) -> Option<String> {
+pub async fn claude_status(state: S<'_>) -> Result<Option<String>, String> {
     let config = state.runner.lock().unwrap().config.clone();
-    runner::find_claude(&config).map(|p| p.to_string_lossy().into_owned())
+    Ok(runner::find_claude_bounded(&config)
+        .await
+        .map(|p| p.to_string_lossy().into_owned()))
 }
 
 /// The UI's answer to an `apply-request` event: `{ok, landed}` or

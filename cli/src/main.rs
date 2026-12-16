@@ -382,7 +382,10 @@ fn guard_bash() -> i32 {
         .and_then(|i| i.get("command"))
         .and_then(|c| c.as_str())
         .unwrap_or("");
-    match sidenote_core::guard::bash(command) {
+    // The app names the run's document when it starts the run. The hook
+    // inherits it from Claude Code's environment.
+    let doc = std::env::var("SIDENOTE_RUN_DOC").ok().filter(|d| !d.is_empty());
+    match sidenote_core::guard::bash(command, doc.as_deref()) {
         Ok(()) => 0,
         Err(why) => {
             eprintln!("{why}");

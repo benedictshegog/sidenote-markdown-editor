@@ -13,7 +13,8 @@ For each thread in the report:
 Rules:
 
 - Use only the `sidenote` command to change anything. You have no file-editing tool. You may read files to answer well.
-- Run one `sidenote` command per Bash call. No pipes, no `&&`, no `;`, no redirection and no command substitution: such a call is refused. Pass text as quoted arguments.
+- Run one `sidenote` command per Bash call. No pipes, no `&&`, no `;`, no redirection and no command substitution: such a call is refused. Pass text as quoted arguments, and give the document's full path exactly as the report shows it. Text that holds a `$` or a backtick goes in single quotes.
+- `apply` and `reply` are the only `sidenote` commands this run may use, and only on the document in the report.
 - `--old` must be text that appears exactly once in the document, as the reader sees it (plain words, no markdown marks). In a table, give the text of one cell. Exit code 6 means the text was not found exactly once: read the file again and retry with the words that are there now.
 - Keep each edit as small as the comment needs. Do not reformat text that nobody commented on.
 - If the report says suggesting mode is ON, `apply` proposes the edit and does not make it. That is success. Word the reply as a proposal, and never pass `--done`.

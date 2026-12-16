@@ -427,6 +427,7 @@ pub fn run() {
             // A background run dies with the app, before the `turn end` that
             // would clear its marks. Clear them here, so the cards do not
             // open next time still promising its reply.
+            runner::kill_children();
             let running: Vec<String> = state.runner.lock().unwrap().running.iter().cloned().collect();
             for id in running {
                 let _ = state.store.clear_working(&id);

@@ -285,6 +285,12 @@ fn replay_pending(state: &AppState, session: &str, tx: &mpsc::UnboundedSender<St
     };
     let mut n = 0;
     for (doc, threads) in pending {
+        // A background run has these in hand. Sending them here as well
+        // gets two answers, and the second forks the session. The run hands
+        // over whatever it leaves when it ends (`replay_doc`).
+        if crate::runner::is_running(state, &doc.id) {
+            continue;
+        }
         for thread in threads {
             let frame = serde_json::json!({
                 "event": "comment",
@@ -297,6 +303,27 @@ fn replay_pending(state: &AppState, session: &str, tx: &mpsc::UnboundedSender<St
                 n += 1;
             }
         }
+    }
+    n
+}
+
+/// Send one document's waiting comments to its owner, if the owner is
+/// connected. For the moment a background run ends, and for the Retry button
+/// when a session turns out to be there after all. Returns the frames sent.
+pub fn replay_doc(state: &AppState, doc_id: &str) -> usize {
+    let Ok(doc) = state.store.doc_by_id(doc_id) else { return 0 };
+    let Some(owner) = doc.owner_session.clone() else { return 0 };
+    let Ok(threads) = state.store.threads(std::path::Path::new(&doc.path), false) else { return 0 };
+    let mut n = 0;
+    for t in threads.into_iter().filter(|t| t.awaits_claude()) {
+        let frame = serde_json::json!({
+            "event": "comment",
+            "doc": doc.path,
+            "thread": t.id,
+            "replay": true,
+        })
+        .to_string();
+        n += route(state, Some(&owner), &frame);
     }
     n
 }
